@@ -1,5 +1,5 @@
 const crypto = require('crypto');
-const fs = require('fs');
+const fs = require('fs/promises');
 const https = require('https');
 const os = require('os');
 const path = require('path');
@@ -53,7 +53,7 @@ async function checkForUpdate(currentVersion, appImage) {
   const current = parseVersion(currentVersion);
   if (!current) return null;
 
-  await fs.promises.rm(partFilePath(appImage), { force: true });
+  await fs.rm(partFilePath(appImage), { force: true });
 
   const res = await get(`https://api.github.com/repos/${REPO}/releases/latest`);
   let body = '';
@@ -64,12 +64,12 @@ async function checkForUpdate(currentVersion, appImage) {
   const latest = parseVersion(release.tag_name);
   if (!latest || !isNewer(latest, current)) return null;
 
-  const asset = (release.assets || []).find((a) => ASSET_NAME.test(a.name));
-  if (!asset || !/^sha256:[0-9a-f]{64}$/.test(asset.digest || '')) return null;
+  const asset = release.assets?.find((a) => ASSET_NAME.test(a.name));
+  if (!asset || !/^sha256:[0-9a-f]{64}$/.test(asset.digest)) return null;
 
   return {
     version: release.tag_name.replace(/-release$/, ''),
-    releaseUrl: `https://github.com/${REPO}/releases/tag/${release.tag_name}`,
+    releaseUrl: release.html_url,
     url: asset.browser_download_url,
     size: asset.size,
     sha256: asset.digest.slice('sha256:'.length),
@@ -79,33 +79,34 @@ async function checkForUpdate(currentVersion, appImage) {
 async function downloadUpdate(update, appImage, onProgress) {
   const partFile = partFilePath(appImage);
   try {
-    const res = await get(update.url);
-    const hash = crypto.createHash('sha256');
-    const file = await fs.promises.open(partFile, 'w');
-    let received = 0;
-    let percent = -1;
+    const file = await fs.open(partFile, 'w');
     try {
+      const res = await get(update.url);
+      const hash = crypto.createHash('sha256');
+      let received = 0;
+      let lastProgress = -1;
       for await (const chunk of res) {
         hash.update(chunk);
-        await file.write(chunk);
+        await file.writeFile(chunk);
         received += chunk.length;
-        if (Math.floor((received * 100) / update.size) !== percent) {
-          percent = Math.floor((received * 100) / update.size);
-          onProgress(percent);
+        const progress = Math.floor((received * 100) / update.size);
+        if (progress !== lastProgress) {
+          lastProgress = progress;
+          onProgress(progress);
         }
       }
+
+      if (received !== update.size || hash.digest('hex') !== update.sha256) {
+        throw new Error('The downloaded file is damaged.');
+      }
+      await file.chmod(0o755);
       await file.sync();
     } finally {
       await file.close();
     }
-
-    if (received !== update.size || hash.digest('hex') !== update.sha256) {
-      throw new Error('The downloaded file is damaged.');
-    }
-    await fs.promises.chmod(partFile, 0o755);
-    await fs.promises.rename(partFile, appImage);
+    await fs.rename(partFile, appImage);
   } catch (err) {
-    await fs.promises.rm(partFile, { force: true }).catch(() => {});
+    await fs.rm(partFile, { force: true }).catch(() => {});
     if (['EACCES', 'EPERM', 'EROFS'].includes(err.code)) {
       throw new Error(`No permission to replace the file in ${path.dirname(appImage)}.`);
     }
@@ -120,12 +121,10 @@ function relaunch(appImage, backendPid, args) {
     app_dir="$3"
     shift 3
 
-    deadline=$((SECONDS + 30))
+    SECONDS=0
     while kill -0 "$backend_pid" 2>/dev/null ||
           [ -e "$app_dir/AppRun" ]; do
-      if ((SECONDS >= deadline)); then
-        exit 1
-      fi
+      ((SECONDS >= 30)) && exit 1
       sleep 0.2
     done
 
