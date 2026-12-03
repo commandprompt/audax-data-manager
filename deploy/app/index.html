@@ -713,6 +713,10 @@
         } catch (e) {}
       }
 
+      if (relaunchOnQuit) {
+        updater.relaunch(appImage, django.pid, nw.App.fullArgv);
+      }
+
       nw.App.quit();
     }
 
@@ -759,6 +763,53 @@
     const child_process = require('child_process')
     const path = require('path')
     const url = require('url')
+
+    const updater = process.env.APPIMAGE ? require(path.join(global.__dirname, 'updater.js')) : null;
+    const appImage = updater && updater.currentAppImage(global.__dirname);
+    let appOrigin = null;
+    let update = null;
+    let updateState = 'idle';
+    let relaunchOnQuit = false;
+
+    function postUpdateMessage(message) {
+      v_webview.contentWindow.postMessage(message, appOrigin);
+    }
+
+    async function handleUpdateMessage(type) {
+      if (type === "pgmanage:update-check" && updateState === 'idle') {
+        try {
+          update = await updater.checkForUpdate(nw.App.manifest.version, appImage);
+        } catch (err) {
+          console.log("Update check failed: " + err);
+          return;
+        }
+        if (update) {
+          postUpdateMessage({
+            type: "pgmanage:update-available",
+            version: update.version,
+            currentVersion: nw.App.manifest.version,
+            releaseUrl: update.releaseUrl,
+          });
+        }
+      } else if (type === "pgmanage:update-check" && updateState === 'downloaded') {
+        postUpdateMessage({ type: "pgmanage:update-downloaded", version: update.version });
+      } else if (type === "pgmanage:update-download" && updateState === 'idle' && update) {
+        updateState = 'downloading';
+        try {
+          await updater.downloadUpdate(update, appImage, (percent) => {
+            postUpdateMessage({ type: "pgmanage:update-progress", percent });
+          });
+          updateState = 'downloaded';
+          postUpdateMessage({ type: "pgmanage:update-downloaded", version: update.version });
+        } catch (err) {
+          updateState = 'idle';
+          postUpdateMessage({ type: "pgmanage:update-error", message: err.message });
+        }
+      } else if (type === "pgmanage:update-restart" && updateState === 'downloaded') {
+        relaunchOnQuit = true;
+        finalizeClose();
+      }
+    }
 
     // Prepare loading interface
     const splashWidth = 600;
@@ -828,6 +879,10 @@
       if (data.type == "pgmanage:confirm-close") {
         finalizeClose();
       }
+
+      if (appImage && event.origin === appOrigin && data.type?.startsWith("pgmanage:update-")) {
+        handleUpdateMessage(data.type);
+      }
     });
 
     win.on('closed', function() {
@@ -874,6 +929,7 @@
             document.getElementById('stages_item_description').innerHTML = '';
             document.getElementById('stages_item_title').innerHTML = 'Opening Audax Data Manager...';
 
+            appOrigin = new URL(line).origin;
             v_webview.src = line;
         }
       })

@@ -97,6 +97,7 @@ cp $HOME/process_executor ./audaxdm-server/
 cp $HOME/pgmanage/deploy/app/* .
 # adjust the version
 sed -i "s/version_placeholder/v$VERSION/" index.html
+sed -i "s/\"version\": \"dev\"/\"version\": \"$VERSION\"/" package.json
 sed -i "s/X-AppImage-Version=dev/X-AppImage-Version=$VERSION/" audaxdm.desktop
 # rename nwjs runtime as audaxdm-app
 mv nw audaxdm-app && ln -s ./audaxdm-app AppRun

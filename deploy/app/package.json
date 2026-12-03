@@ -1,5 +1,6 @@
 {
   "name": "Audax Data Manager",
+  "version": "dev",
   "main": "index.html",
   "window": {
     "frame": false,
